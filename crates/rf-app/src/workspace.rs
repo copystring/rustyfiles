@@ -7238,6 +7238,20 @@ impl Workspace {
         cx: &mut Context<Self>,
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        self.nav_button_with_icon(id, icon, None, button_px, enabled, p, cx, f)
+    }
+
+    fn nav_button_with_icon(
+        &self,
+        id: &'static str,
+        icon: L,
+        picture: Option<std::sync::Arc<gpui::RenderImage>>,
+        button_px: f32,
+        enabled: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
         #[cfg(target_os = "windows")]
         let windows_nav_icon = cx
             .global::<crate::settings::Settings>()
@@ -7264,7 +7278,8 @@ impl Workspace {
                     .active(|s| s.bg(p.pressed))
                     .on_click(cx.listener(move |this, _, window, cx| f(this, window, cx)))
             })
-            .child(windows_nav_icon.unwrap_or_else(|| Icon::new(icon).size(px(16.)).into_any_element()))
+            .child(picture.map(|im| img(im).size(px(20.)).object_fit(ObjectFit::Contain).into_any_element())
+                .or(windows_nav_icon).unwrap_or_else(|| Icon::new(icon).size(px(16.)).into_any_element()))
             .into_any_element()
     }
 
@@ -7457,7 +7472,8 @@ impl Workspace {
         let nav_px = chrome.nav_button_px;
         #[cfg(windows)]
         let provider_button = provider_root.map(|root| {
-            self.nav_button("provider-status", L::Cloud, nav_px, true, p, cx, move |this, window, cx| {
+            let picture = self.places.read(cx).provider_icons.get(&root.path).cloned();
+            self.nav_button_with_icon("provider-status", L::Cloud, picture, nav_px, true, p, cx, move |this, window, cx| {
                 this.open_provider_status(root.clone(), window, cx)
             })
         });
@@ -7511,10 +7527,12 @@ impl Workspace {
     fn open_provider_status(&mut self, root: rf_win::provider_status::StatusRoot, window: &mut Window, cx: &mut Context<Self>) {
         use crate::fluent_menu::{Item, Menu, MenuIcon};
         let info = |text: String| Item::action(text, MenuIcon::None, |_, _| {}).enabled(false);
+        let picture = self.places.read(cx).provider_icons.get(&root.path).cloned().map(MenuIcon::Image).unwrap_or(MenuIcon::None);
+        let title = Item::action(root.name.clone(), picture, |_, _| {}).enabled(false);
         // The button is near the right edge; open to its left and leave room for the provider's quota label.
         let at = window.mouse_position();
         let pos = point(px((f32::from(at.x) - 400.).max(0.)), at.y + px(18.));
-        let menu = crate::fluent_menu::show_wide(Menu { quick: Vec::new(), items: vec![info(root.name.clone()), info(t!("Loading storage status").to_string())] },
+        let menu = crate::fluent_menu::show_wide(Menu { quick: Vec::new(), items: vec![title.clone(), info(t!("Loading storage status").to_string())] },
             pos, 420., window, cx);
         let weak = menu.downgrade();
         let query_root = root.clone();
@@ -7525,12 +7543,13 @@ impl Workspace {
             let _ = cx.update(|_, cx| {
                 let Some(menu) = weak.upgrade() else { return };
                 if !crate::fluent_menu::is_showing(&menu, cx) { return; }
-                let mut items = vec![info(root.name.clone())];
+                let mut items = vec![title];
                 match result {
                     Ok(status) => {
-                        for line in [status.state, status.quota, status.message] {
-                            if !line.trim().is_empty() { items.push(info(line)); }
-                        }
+                        if !status.state.trim().is_empty() { items.push(info(status.state)); }
+                        if !status.quota.trim().is_empty() { items.push(info(status.quota)); }
+                        if let Some(fraction) = status.quota_fraction { items.push(Item::Quota(fraction)); }
+                        if !status.message.trim().is_empty() { items.push(info(status.message)); }
                         if !status.commands.is_empty() { items.push(Item::Separator); }
                         for command in status.commands {
                             let (root, tab) = (root.clone(), tab.clone());
@@ -8526,7 +8545,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
     ) -> impl IntoElement + use<> {
-        self.sidebar_item_with_shell_icon(id, icon, icon_color, label, target, active, pin_indicator, extra, p, cx, theme_names, None)
+        self.sidebar_item_with_shell_icon(id, icon, icon_color, label, target, active, pin_indicator, extra, p, cx, theme_names, None, None)
     }
 
     /// A tab's folder in the chosen freedesktop pack, looked up as a sidebar row's is; `None` keeps the tab's usual picture
@@ -8565,6 +8584,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
         shell_icon: Option<&str>,
+        provider_icon: Option<std::sync::Arc<gpui::RenderImage>>,
     ) -> impl IntoElement + use<> {
         let target2 = target.clone();
         let target3 = target.clone();
@@ -8671,7 +8691,9 @@ impl Workspace {
         let windows_icons = windows_theme || cx.global::<crate::settings::Settings>().sidebar_windows_icons;
         let windows_home = windows_icons && matches!(&target, Location::Home);
         let recycle_icon_watch = windows_icons && matches!(&target, Location::RecycleBin);
-        let shell_icon = if windows_icons {
+        let shell_icon = if provider_icon.is_some() {
+            provider_icon
+        } else if windows_icons {
             let icon_px = if rail { 18 } else { 16 };
             match &target {
                 Location::Home => None,
@@ -9334,6 +9356,7 @@ impl Workspace {
                     cx,
                     crate::icon_theme::FOLDER_NAMES,
                     Some(known.this_pc_name()),
+                    None,
                 );
                 col = col.child(row);
             }
@@ -9517,7 +9540,11 @@ impl Workspace {
                 let loc = Location::Path(c.path.clone());
                 let active = cur == loc;
                 let names: &'static [&'static str] = if c.title.starts_with("WSL:") { &["utilities-terminal", "terminal"] } else { &["folder-cloud", "folder-remote"] };
-                // a sync root shows its provider's picture in the Windows look
+                // The registered provider picture can exist even without a shell namespace.
+                #[cfg(windows)]
+                let provider_icon = self.places.read(cx).provider_icons.get(&c.path).cloned();
+                #[cfg(not(windows))]
+                let provider_icon = None;
                 col = col.child(self.sidebar_item_with_shell_icon(
                     ("sb-cloud", i).into(),
                     c.icon,
@@ -9531,6 +9558,7 @@ impl Workspace {
                     cx,
                     names,
                     c.shell_icon.as_deref(),
+                    provider_icon,
                 ));
             }
         }

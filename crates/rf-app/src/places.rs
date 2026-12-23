@@ -668,6 +668,8 @@ pub struct Places {
     pub cloud: Vec<Pinned>,
     #[cfg(windows)]
     pub provider_status: Vec<rf_win::provider_status::StatusRoot>,
+    #[cfg(windows)]
+    pub provider_icons: std::collections::HashMap<PathBuf, std::sync::Arc<gpui::RenderImage>>,
     pub pinned: Vec<Pinned>,
     /// The user's folders (Desktop, Downloads...) as Windows has them now, for the sidebar's own section of them
     /// (`sidebar_user_folders`); read with the pins whether that section is shown or not, as they cost one shell call each. Each with
@@ -717,6 +719,8 @@ impl Places {
                 cloud,
                 #[cfg(windows)]
                 provider_status: Vec::new(),
+                #[cfg(windows)]
+                provider_icons: std::collections::HashMap::new(),
                 pinned,
                 user_folders,
                 recent: Vec::new(),
@@ -1129,7 +1133,13 @@ impl Places {
                 }
                 p.cloud = cloud;
                 #[cfg(windows)]
-                { p.provider_status = provider_status; }
+                {
+                    p.provider_icons = provider_status.iter().filter_map(|root| {
+                        let image = crate::image_cache::to_render_image(root.icon.as_deref()?)?;
+                        Some((root.path.clone(), image))
+                    }).collect();
+                    p.provider_status = provider_status;
+                }
                 p.cloud_done = true;
                 p.extras_loaded = p.recent_read.is_some();
                 p.remember_read();
